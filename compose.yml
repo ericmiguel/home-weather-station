@@ -1,0 +1,84 @@
+services:
+  victoria-metrics:
+    image: victoriametrics/victoria-metrics:latest
+    container_name: victoria-metrics
+    restart: unless-stopped
+    ports:
+      - "8428:8428"
+    volumes:
+      - vm-data:/victoria-metrics-data
+    command:
+      - "--storageDataPath=/victoria-metrics-data"
+      - "--retentionPeriod=1y"
+
+  victoria-logs:
+    image: victoriametrics/victoria-logs:latest
+    container_name: victoria-logs
+    restart: unless-stopped
+    ports:
+      - "9428:9428"
+    volumes:
+      - vl-data:/victoria-logs-data
+    command:
+      - "--storageDataPath=/victoria-logs-data"
+      - "--retentionPeriod=30d"
+
+  victoria-traces:
+    image: victoriametrics/victoria-traces:latest
+    container_name: victoria-traces
+    restart: unless-stopped
+    ports:
+      - "10428:10428"
+    volumes:
+      - vt-data:/victoria-traces-data
+    command:
+      - "--storageDataPath=/victoria-traces-data"
+      - "--retentionPeriod=14d"
+
+  backend:
+    build:
+      context: ./server
+    container_name: arduino-backend
+    restart: unless-stopped
+    depends_on:
+      - victoria-metrics
+      - victoria-logs
+      - victoria-traces
+    environment:
+      LISTEN_ADDR: ":8080"
+      VICTORIA_METRICS_URL: "http://victoria-metrics:8428"
+      VICTORIA_LOGS_URL: "http://victoria-logs:9428"
+      VICTORIA_TRACES_URL: "http://victoria-traces:10428/insert/opentelemetry/v1/traces"
+    ports:
+      - "8080:8080"
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_URL: "/api"
+    container_name: arduino-frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "3000:80"
+
+  vmbackup:
+    image: victoriametrics/vmbackup:latest
+    profiles: ["backup"]
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    depends_on:
+      - victoria-metrics
+    volumes:
+      - vm-data:/storage:ro
+      - ./backups:/backups
+    command:
+      - "-storageDataPath=/storage"
+      - "-snapshot.createURL=http://victoria-metrics:8428/snapshot/create"
+      - "-dst=fs:///backups/${BACKUP_DIR:-latest}"
+
+volumes:
+  vm-data:
+  vl-data:
+  vt-data:
