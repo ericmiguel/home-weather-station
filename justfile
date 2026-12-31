@@ -2,6 +2,11 @@
 default:
     @just --list
 
+# Pull latest changes and rebuild/restart the stack
+deploy:
+    git pull
+    docker compose up -d --build
+
 # Run VictoriaMetrics backup (snapshot + vmbackup) to ./backups/<YYYY-MM-DD_HH-MM-SS>
 backup-vm:
     #!/usr/bin/env bash

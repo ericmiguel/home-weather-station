@@ -4,7 +4,7 @@ services:
     container_name: victoria-metrics
     restart: unless-stopped
     ports:
-      - "8428:8428"
+      - "127.0.0.1:8428:8428"
     volumes:
       - vm-data:/victoria-metrics-data
     command:
@@ -16,7 +16,7 @@ services:
     container_name: victoria-logs
     restart: unless-stopped
     ports:
-      - "9428:9428"
+      - "127.0.0.1:9428:9428"
     volumes:
       - vl-data:/victoria-logs-data
     command:
@@ -28,7 +28,7 @@ services:
     container_name: victoria-traces
     restart: unless-stopped
     ports:
-      - "10428:10428"
+      - "127.0.0.1:10428:10428"
     volumes:
       - vt-data:/victoria-traces-data
     command:
