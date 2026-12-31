@@ -1,0 +1,226 @@
+# Arduino Home Weather Station
+
+A local weather station that measures temperature, humidity, and barometric pressure, displays live readings on a physical LED matrix, and records historical data for viewing through a web dashboard.
+
+Designed to run on a local network with support for multiple stations, configurable time ranges, and data aggregation.
+
+## Contents
+
+- [Architecture](#architecture)
+- [Hardware & Pinout](#hardware--pinout)
+- [Firmware](#firmware)
+- [Server](#server)
+- [Local Development](#local-development)
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    sensors["DHT11 + BMP180"] --> arduino["Arduino Uno + W5100"]
+    arduino -->|"SPI"| display["MAX7219 8x32"]
+    arduino -->|"HTTP POST :8080/dados (60s)"| api["Go + Gin API (:8080)"]
+
+    caddy["Caddy + Svelte (:3000)"] -->|"Proxy /api/*"| api
+
+    api -->|"Metrics"| vm["VictoriaMetrics (:8428)"]
+    api -->|"Logs (async JSON)"| vl["VictoriaLogs (:9428)"]
+    api -->|"Traces (OTLP/HTTP)"| vt["VictoriaTraces (:10428)"]
+```
+
+---
+
+## Hardware & Pinout
+
+Important: pin `D10` is reserved as `CS` for the W5100 Ethernet Shield. Therefore, the MAX7219 display `CS` must use `D7`. Pins `D11` (`MOSI`) and `D13` (`SCK`) are shared on the SPI bus.
+
+### W5100 Ethernet Shield (mounted on Arduino Uno)
+
+| Signal | Arduino Pin |
+| --- | --- |
+| `CS` (Ethernet) | `D10` |
+| `CS` (SD Card) | `D4` (pulled `HIGH` / disabled in code) |
+| `MOSI` | `D11` |
+| `MISO` | `D12` |
+| `SCK` | `D13` |
+
+### 8×32 LED Matrix Display (MAX7219, `FC16_HW`, 4 modules)
+
+| MAX7219 | Arduino / Shield Pin |
+| --- | --- |
+| `VCC` | `5V` |
+| `GND` | `GND` |
+| `DIN` | `D11` (`MOSI`, shared) |
+| `CLK` | `D13` (`SCK`, shared) |
+| `CS` | `D7` |
+
+### DHT11 Sensor (humidity and temperature)
+
+| DHT11 | Arduino / Shield Pin |
+| --- | --- |
+| `VCC` / `+` | `A3` (configured as `OUTPUT` / `HIGH` 5V in code) or `5V` |
+| `DATA` / `OUT` / `S` | `D2` |
+| `GND` / `-` | `GND` |
+
+On the blue 3-pin PCB module, the pull-up resistor is built in. For the bare 4-pin sensor, add a `10 kΩ` resistor between `VCC` and `DATA`.
+
+### BMP180 Sensor (barometric pressure and temperature, I2C)
+
+| BMP180 | Arduino / Shield Pin |
+| --- | --- |
+| `VIN` | `3.3V` |
+| `GND` | `GND` |
+| `SDA` | `A4` |
+| `SCL` | `A5` |
+
+---
+
+## Firmware
+
+### Libraries
+
+Installed via `arduino-cli`:
+- `Ethernet@2.0.2`
+- `MD_MAX72XX@3.5.1` (used directly instead of `MD_Parola` to fit within the Uno's 32 KB Flash)
+- `DHT sensor library@1.4.7`
+- `Adafruit BMP085 Library@1.2.4` (compatible with BMP180)
+- `Adafruit Unified Sensor@1.2.0` and `Adafruit BusIO@1.17.4` (dependencies)
+
+```bash
+arduino-cli lib install Ethernet MD_MAX72XX "DHT sensor library" "Adafruit BMP085 Library"
+```
+
+### Display Behavior
+
+Runs in mixed mode (`FC16_HW`, `MAX_DEVICES = 4`, brightness `3/15`):
+1. Temperature (e.g. `29.4C`): static, centered for `2.5 s` (read from BMP180 for higher precision; falls back to DHT11)
+2. Humidity (e.g. `54%`): static, centered for `2.5 s` (DHT11)
+3. Pressure (e.g. `927hP`): static, centered for `2.5 s` (BMP180)
+4. Full IP address (e.g. `192.168.2.106`): scrolling from right to left
+
+### Network Settings in Sketch
+
+In [`firmware/meteorological-station/meteorological-station.ino`](firmware/meteorological-station/meteorological-station.ino), adjust as needed:
+
+```cpp
+byte mac[] = { 0xDE, 0xAD, 0xBE, 0xEF, 0xFE, 0xED };
+const IPAddress SERVER_IP(192, 168, 0, 245); // IP of the host running the Go API
+const uint16_t SERVER_PORT = 8080;
+const unsigned long POST_INTERVAL_MS = 60000; // Posting interval (1 minute)
+```
+
+The Arduino Uno with W5100 uses plain HTTP (no HTTPS/TLS).
+
+### Compile, upload, and monitor
+
+```bash
+arduino-cli compile --fqbn arduino:avr:uno firmware/meteorological-station
+arduino-cli upload -p /dev/ttyUSB0 --fqbn arduino:avr:uno firmware/meteorological-station
+arduino-cli monitor -p /dev/ttyUSB0 -c baudrate=9600
+```
+
+### Current memory usage (Arduino Uno)
+
+- Flash: `30842 / 32256` bytes (95%)
+- RAM: `1089 / 2048` bytes (53%)
+
+---
+
+## Server
+
+```bash
+docker compose up -d --build
+```
+
+Exposed services:
+- Dashboard (Svelte + Caddy): `http://localhost:3000` (proxies `/api/*` to the internal backend)
+- Go API (Arduino `POST /dados`): `http://localhost:8080`
+- VictoriaMetrics (metrics / VMUI): `http://localhost:8428/vmui/` (retention: `1y`)
+- VictoriaLogs (API logs / VMUI): `http://localhost:9428/select/vmui/` (retention: `30d`)
+- VictoriaTraces (OTel traces / VMUI): `http://localhost:10428/select/vmui/` (retention: `14d`)
+
+Optional backend environment variables (with defaults):
+- `LISTEN_ADDR` (`:8080`)
+- `VICTORIA_METRICS_URL` (`http://localhost:8428`)
+- `VICTORIA_LOGS_URL` (`http://localhost:9428`)
+- `VICTORIA_TRACES_URL` (`http://localhost:10428/insert/opentelemetry/v1/traces`)
+
+### Backup (VictoriaMetrics)
+
+Backups use a consistent snapshot + `vmbackup` without stopping the server, saved in a timestamped folder at `./backups/<YYYY-MM-DD_HH-MM-SS>`:
+
+```bash
+just backup-vm
+```
+
+`vmbackup` creates the snapshot via `/snapshot/create`, saves the data owned by your host user, and automatically deletes the snapshot when finished.
+
+### API Routes
+
+| Method | Route | Description |
+| --- | --- | --- |
+| `GET` | `/health` | Health check (`{"status":"ok"}`) |
+| `GET` | `/stations` | Lists unique values of the `station` label in VictoriaMetrics |
+| `GET` | `/dados?range=1h&step=raw&station=sala&limit=0` | Returns readings from VictoriaMetrics in JSON (supports `range`, `step`: `raw`/`5m`/`10m`/`15m`/`30m`/`1h`, optional `station` and `limit`) |
+| `POST` | `/dados` | Accepts a JSON reading (`station` optional; defaults to `"default"`), writes to VictoriaMetrics, and emits log/trace |
+
+### Example `POST /dados` payload
+
+```json
+{
+  "station": "sala",
+  "temp": 29.4,
+  "umid": 54,
+  "press": 927,
+  "ip": "192.168.2.106"
+}
+```
+
+Response (`201 Created`):
+
+```json
+{
+  "status": "saved",
+  "station": "sala",
+  "timestamp": "2026-12-30T23:32:20-03:00"
+}
+```
+
+### Metrics stored in VictoriaMetrics
+
+- `sensor_temp_c{station="...",ip="..."}`
+- `sensor_umid_pct{station="...",ip="..."}`
+- `sensor_press_hpa{station="...",ip="..."}`
+
+---
+
+## Local Development
+
+If you want to run the backend or frontend locally while the databases stay in Compose:
+
+### Backend (Go + Gin API)
+
+```bash
+cd server
+go run .
+```
+
+The API listens on `http://localhost:8080` with CORS enabled.
+
+### Frontend (Svelte + Vite)
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+Open `http://localhost:3000`. By default, the frontend points to `http://<current-host>:8080` (or set `VITE_API_URL` in `frontend/.env.local`).
+
+To build for production:
+
+```bash
+cd frontend
+npm run build
+```
