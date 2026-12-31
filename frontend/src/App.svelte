@@ -1,6 +1,7 @@
 <script>
   import { onMount } from 'svelte';
   import MetricCard from './lib/MetricCard.svelte';
+  import AmplitudeCard from './lib/AmplitudeCard.svelte';
   import LineChart from './lib/LineChart.svelte';
   import {
     API_BASE_URL,
@@ -42,6 +43,28 @@
   const tempValues = $derived(readings.map((r) => r.temp));
   const umidValues = $derived(readings.map((r) => r.umid));
   const pressValues = $derived(readings.map((r) => r.press));
+
+  function computeAmplitude(rows, field) {
+    if (!rows.length) return null;
+    let minItem = rows[0];
+    let maxItem = rows[0];
+    for (const r of rows) {
+      if (Number(r[field]) < Number(minItem[field])) minItem = r;
+      if (Number(r[field]) > Number(maxItem[field])) maxItem = r;
+    }
+    const min = Number(minItem[field]);
+    const max = Number(maxItem[field]);
+    return {
+      min,
+      max,
+      delta: max - min,
+      minTime: formatTimeLabel(minItem.timestamp, selectedRange),
+      maxTime: formatTimeLabel(maxItem.timestamp, selectedRange),
+    };
+  }
+
+  const tempAmplitude = $derived(computeAmplitude(readings, 'temp'));
+  const umidAmplitude = $derived(computeAmplitude(readings, 'umid'));
 
   const modeSummary = $derived(
     selectedStep === 'raw'
@@ -244,6 +267,32 @@
       />
     {/if}
   </section>
+
+  <!-- Amplitude Cards -->
+  {#if !error && tempAmplitude && umidAmplitude}
+    <section class="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-6">
+      <AmplitudeCard
+        label="TEMPERATURE AMPLITUDE ({selectedRange.toUpperCase()})"
+        unit=" °C"
+        amplitude={tempAmplitude.delta.toFixed(1)}
+        minValue={tempAmplitude.min.toFixed(1)}
+        minTime={tempAmplitude.minTime}
+        maxValue={tempAmplitude.max.toFixed(1)}
+        maxTime={tempAmplitude.maxTime}
+        valueClass="text-[#00ff66]"
+      />
+      <AmplitudeCard
+        label="HUMIDITY AMPLITUDE ({selectedRange.toUpperCase()})"
+        unit="%"
+        amplitude={String(Math.round(umidAmplitude.delta))}
+        minValue={String(Math.round(umidAmplitude.min))}
+        minTime={umidAmplitude.minTime}
+        maxValue={String(Math.round(umidAmplitude.max))}
+        maxTime={umidAmplitude.maxTime}
+        valueClass="text-[#33ffbb]"
+      />
+    </section>
+  {/if}
 
   <!-- Charts -->
   <section class="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-4">
