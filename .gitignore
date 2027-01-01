@@ -1,1 +1,4 @@
 backups/
+firmware/weather-station/config.h
+firmware/weather-station/configs/*.h
+!firmware/weather-station/configs/config.example.h

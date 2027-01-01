@@ -106,31 +106,30 @@ arduino-cli lib install Ethernet MD_MAX72XX "DHT sensor library" "Adafruit BMP08
 
 ### Display Behavior
 
-Runs in mixed mode (`FC16_HW`, `MAX_DEVICES = 4`, brightness `3/15`):
+Runs in mixed mode (`FC16_HW`, `MAX_DEVICES = 4`, brightness configured via `DISPLAY_INTENSITY`, default `3/15`):
 1. Temperature (e.g. `29.4C`): static, centered for `2.5 s` (read from BMP180 for higher precision; falls back to DHT11)
 2. Humidity (e.g. `54%`): static, centered for `2.5 s` (DHT11)
 3. Pressure (e.g. `927hP`): static, centered for `2.5 s` (BMP180)
 4. Full IP address (e.g. `192.168.2.106`): scrolling from right to left
 
-### Network Settings in Sketch
+### Station Configuration
 
-In [`firmware/weather-station/weather-station.ino`](firmware/weather-station/weather-station.ino), all configuration constants are grouped at the top of the sketch:
+Create one profile per device under `firmware/weather-station/configs/` by copying [`firmware/weather-station/configs/config.example.h`](firmware/weather-station/configs/config.example.h) (all other `configs/*.h` files are gitignored). Each station on the same LAN must use a unique MAC address:
 
-```cpp
-const IPAddress SERVER_IP(192, 168, 0, 245); // IP address of the host running the Go API
-const uint16_t SERVER_PORT = 8080;           // TCP port of the Go API
-const unsigned long POST_INTERVAL_MS = 60000; // Interval between HTTP POST /dados submissions
-
-byte mac[] = { 0xDE, 0xAD, 0xBE, 0xEF, 0xFE, 0xED };
+```bash
+cp firmware/weather-station/configs/config.example.h firmware/weather-station/configs/living-room.h
 ```
 
-The W5100 uses plain HTTP (no HTTPS/TLS).
+Do not keep a standalone `config.h` in the sketch folder — `just compile` and `just flash` generate it temporarily from `configs/<station>.h` and delete it automatically when finished.
+
+Other timing and hardware constants stay grouped at the top of [`firmware/weather-station/weather-station.ino`](firmware/weather-station/weather-station.ino). The W5100 uses plain HTTP (no HTTPS/TLS).
 
 ### Compile, upload, and monitor
 
 ```bash
-arduino-cli compile --fqbn arduino:avr:uno firmware/weather-station
-arduino-cli upload -p /dev/ttyUSB0 --fqbn arduino:avr:uno firmware/weather-station
+just compile living-room               # compile only
+just flash living-room                 # compile and upload (/dev/ttyUSB0)
+just flash living-room /dev/ttyUSB1    # custom serial port
 arduino-cli monitor -p /dev/ttyUSB0 -c baudrate=9600
 ```
 

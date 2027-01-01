@@ -26,6 +26,7 @@
 #include <MD_MAX72xx.h>
 #include <DHT.h>
 #include <Adafruit_BMP085.h>
+#include "config.h" // Generated from configs/<station>.h by `just compile` / `just flash`
 
 // Display hardware configuration (MAX7219 8x32 LED matrix)
 #define HARDWARE_TYPE MD_MAX72XX::FC16_HW // Module wiring layout for 4-in-1 FC16 matrices
@@ -40,24 +41,16 @@ const uint8_t SD_CS_PIN       = 4;  // W5100 onboard SD card CS (kept HIGH/disab
 const uint8_t MAX_CS_PIN      = 7;  // MAX7219 LED matrix CS
 const uint8_t ETHERNET_CS_PIN = 10; // W5100 Ethernet controller CS (reserved by shield)
 
-// Backend HTTP server configuration
-const IPAddress SERVER_IP(192, 168, 0, 245); // IP address of the host running the Go API
-const uint16_t SERVER_PORT = 8080;           // TCP port of the Go API
-
 // Timing and animation intervals (ms)
 const unsigned long SCROLL_DELAY_MS      = 45;    // Delay between horizontal scroll steps for the IP address
 const unsigned long SCREEN_INTERVAL_MS   = 2500;  // Duration each static reading stays on the display
 const unsigned long SENSOR_INTERVAL_MS   = 5000;  // Interval between DHT11 and BMP180 sensor reads
-const unsigned long POST_INTERVAL_MS     = 60000; // Interval between HTTP POST /dados submissions
 const unsigned long RETRY_INTERVAL_MS    = 8000;  // Delay before retrying DHCP after Ethernet loss/failure
 const unsigned long MAINTAIN_INTERVAL_MS = 30000; // Interval between Ethernet.maintain() lease renewals
 
 MD_MAX72XX mx = MD_MAX72XX(HARDWARE_TYPE, MAX_CS_PIN, MAX_DEVICES);
 DHT dht(DHTPIN, DHTTYPE);
 Adafruit_BMP085 bmp;
-
-// Non-const because Ethernet.begin() expects a mutable uint8_t* buffer
-byte mac[] = { 0xDE, 0xAD, 0xBE, 0xEF, 0xFE, 0xED };
 
 // Latest numeric sensor readings
 float lastTempC = 0.0f;
@@ -511,7 +504,7 @@ void setup() {
   while (!Serial && millis() < 2000) {}
 
   mx.begin();
-  mx.control(MD_MAX72XX::INTENSITY, 3); // Brightness 3/15
+  mx.control(MD_MAX72XX::INTENSITY, DISPLAY_INTENSITY);
   showCenteredText("INIT");
 
   dht.begin();
