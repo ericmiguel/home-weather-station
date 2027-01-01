@@ -4,6 +4,8 @@ A local weather station that measures temperature, humidity, and barometric pres
 
 Designed to run on a local network with support for multiple stations, configurable time ranges, and data aggregation.
 
+This is a personal project, but I plan to keep everything well documented to help other enthusiasts building something similar.
+
 ## Contents
 
 - [Architecture](#architecture)
