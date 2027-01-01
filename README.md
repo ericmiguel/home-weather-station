@@ -91,6 +91,13 @@ On the blue 3-pin PCB module, the pull-up resistor is built in. For the bare 4-p
 
 ## Firmware
 
+### CLI Tools
+
+Required for the build, flash, and monitor recipes in [`justfile`](justfile):
+- [`arduino-cli`](https://arduino.github.io/arduino-cli/) (compiling, uploading, and monitoring)
+- [`just`](https://github.com/casey/just) (task runner)
+- [`jq`](https://jqlang.github.io/jq/) (used by [`scripts/resolve-serial-port.sh`](scripts/resolve-serial-port.sh) for serial port auto-detection)
+
 ### Libraries
 
 Installed via `arduino-cli`:
@@ -126,12 +133,18 @@ Other timing and hardware constants stay grouped at the top of [`firmware/weathe
 
 ### Compile, upload, and monitor
 
+Serial ports vary by board and session (e.g. `/dev/ttyUSB*`, `/dev/ttyACM*`). Both `just flash` and `just monitor` auto-detect the port when exactly one board is connected; otherwise, run `arduino-cli board list` and pass `<port>` explicitly:
+
 ```bash
-just compile living-room               # compile only
-just flash living-room                 # compile and upload (/dev/ttyUSB0)
-just flash living-room /dev/ttyUSB1    # custom serial port
-arduino-cli monitor -p /dev/ttyUSB0 -c baudrate=9600
+just compile living-room          # compile only
+just flash living-room            # auto-detect port, compile, and upload
+just flash living-room <port>     # explicit serial port (e.g. /dev/ttyACM0)
+just monitor                      # auto-detect port at 9600 baud
+just monitor <port>               # explicit serial port
+arduino-cli board list            # list connected boards and ports
 ```
+
+On Linux, if you have multiple boards, you can also pass a stable path from `/dev/serial/by-id/` or `/dev/serial/by-path/`.
 
 ### Current memory usage
 

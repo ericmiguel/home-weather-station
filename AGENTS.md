@@ -24,7 +24,7 @@ Local weather station and observability stack:
 - `frontend/src/lib/MetricCard.svelte` — Summary metric card component.
 - `frontend/src/lib/LineChart.svelte` — Chart.js wrapper component.
 - `frontend/Caddyfile` & `frontend/Dockerfile` — Static SPA serving + `/api/*` reverse proxy.
-- `justfile` — Task runner recipes (`deploy`, `compile`, `flash`, `backup-vm`).
+- `justfile` — Task runner recipes (`deploy`, `compile`, `flash`, `monitor`, `backup-vm`).
 
 ## Key Constraints & Conventions
 
@@ -58,10 +58,12 @@ just deploy
 # Run incremental VictoriaMetrics backup
 just backup-vm
 
-# Arduino compile / upload / monitor (ephemeral config.h from configs/<station>.h)
+# Arduino compile / upload / monitor (ephemeral config.h; serial port auto-detected)
 just compile default
-just flash default /dev/ttyUSB0
-arduino-cli monitor -p /dev/ttyUSB0 -c baudrate=9600
+just flash default
+just flash default <port>
+just monitor
+arduino-cli board list
 ```
 
 ## Service Ports & Endpoints

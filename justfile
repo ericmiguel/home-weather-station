@@ -15,14 +15,24 @@ compile station="default":
     cp "firmware/weather-station/configs/{{station}}.h" firmware/weather-station/config.h
     arduino-cli compile --fqbn arduino:avr:uno firmware/weather-station
 
-# Flash a station profile from firmware/weather-station/configs/<station>.h
-flash station="default" port="/dev/ttyUSB0":
+# Flash a station profile (auto-detects serial port when omitted)
+flash station="default" port="":
     #!/usr/bin/env bash
     set -euo pipefail
+    PORT=$(./scripts/resolve-serial-port.sh "{{port}}")
+    echo "Using serial port: ${PORT}"
     trap 'rm -f firmware/weather-station/config.h' EXIT
     cp "firmware/weather-station/configs/{{station}}.h" firmware/weather-station/config.h
     arduino-cli compile --fqbn arduino:avr:uno firmware/weather-station
-    arduino-cli upload -p "{{port}}" --fqbn arduino:avr:uno firmware/weather-station
+    arduino-cli upload -p "${PORT}" --fqbn arduino:avr:uno firmware/weather-station
+
+# Open serial monitor at 9600 baud (auto-detects serial port when omitted)
+monitor port="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    PORT=$(./scripts/resolve-serial-port.sh "{{port}}")
+    echo "Monitoring serial port: ${PORT}"
+    arduino-cli monitor -p "${PORT}" -c baudrate=9600
 
 # Run VictoriaMetrics backup (snapshot + vmbackup) to ./backups/<YYYY-MM-DD_HH-MM-SS>
 backup-vm:
