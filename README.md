@@ -33,9 +33,20 @@ flowchart LR
 
 ## Hardware & Pinout
 
+### Components
+
+- **Board**: Arduino Uno (32 KB Flash, 2 KB SRAM)
+- **Shield**: W5100 Ethernet Shield (SPI, plain HTTP only)
+- **Display**: MAX7219 8×32 LED matrix module (`FC16_HW`, 4 chained 8×8 matrices)
+- **Humidity & temperature sensor**: DHT11 (3-pin module with built-in pull-up resistor, or bare 4-pin sensor with a `10 kΩ` resistor)
+- **Barometric pressure & temperature sensor**: BMP180 (I2C, `3.3V`)
+
+> [!WARNING]
+> This is the first version of the hardware. The **BME280** sensor will soon be adopted for temperature, pressure, and humidity, along with additional sensors: **BH1750** (light/luminosity), **GUVA-S12SD** (UV radiation), an anemometer, and a rain gauge. The project will also most likely migrate to an **ESP32** to enable built-in Wi-Fi connectivity more easily.
+
 Important: pin `D10` is reserved as `CS` for the W5100 Ethernet Shield. Therefore, the MAX7219 display `CS` must use `D7`. Pins `D11` (`MOSI`) and `D13` (`SCK`) are shared on the SPI bus.
 
-### W5100 Ethernet Shield (mounted on Arduino Uno)
+### W5100 Ethernet Shield (mounted on the board)
 
 | Signal | Arduino Pin |
 | --- | --- |
@@ -82,7 +93,7 @@ On the blue 3-pin PCB module, the pull-up resistor is built in. For the bare 4-p
 
 Installed via `arduino-cli`:
 - `Ethernet@2.0.2`
-- `MD_MAX72XX@3.5.1` (used directly instead of `MD_Parola` to fit within the Uno's 32 KB Flash)
+- `MD_MAX72XX@3.5.1` (used directly instead of `MD_Parola` to fit within 32 KB Flash)
 - `DHT sensor library@1.4.7`
 - `Adafruit BMP085 Library@1.2.4` (compatible with BMP180)
 - `Adafruit Unified Sensor@1.2.0` and `Adafruit BusIO@1.17.4` (dependencies)
@@ -111,7 +122,7 @@ const unsigned long POST_INTERVAL_MS = 60000; // Interval between HTTP POST /dad
 byte mac[] = { 0xDE, 0xAD, 0xBE, 0xEF, 0xFE, 0xED };
 ```
 
-The Arduino Uno with W5100 uses plain HTTP (no HTTPS/TLS).
+The W5100 uses plain HTTP (no HTTPS/TLS).
 
 ### Compile, upload, and monitor
 
@@ -121,7 +132,7 @@ arduino-cli upload -p /dev/ttyUSB0 --fqbn arduino:avr:uno firmware/weather-stati
 arduino-cli monitor -p /dev/ttyUSB0 -c baudrate=9600
 ```
 
-### Current memory usage (Arduino Uno)
+### Current memory usage
 
 - Flash: `30720 / 32256` bytes (95%)
 - RAM: `1045 / 2048` bytes (51%)
@@ -142,7 +153,7 @@ just deploy
 
 Exposed services:
 - Dashboard (Svelte + Caddy): `http://localhost:3000` (proxies `/api/*` to the internal backend)
-- Go API (Arduino `POST /dados`): `http://localhost:8080`
+- Go API (station `POST /dados`): `http://localhost:8080`
 - VictoriaMetrics (metrics / VMUI, localhost only): `http://127.0.0.1:8428/vmui/` (retention: `1y`)
 - VictoriaLogs (API logs / VMUI, localhost only): `http://127.0.0.1:9428/select/vmui/` (retention: `30d`)
 - VictoriaTraces (OTel traces / VMUI, localhost only): `http://127.0.0.1:10428/select/vmui/` (retention: `14d`)
