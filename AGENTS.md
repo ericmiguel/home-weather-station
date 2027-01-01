@@ -13,6 +13,7 @@ Local weather station and observability stack:
 ## Repository Map
 
 - `firmware/weather-station/weather-station.ino` — Arduino sketch (kept in a matching folder name as required by `arduino-cli`).
+- `firmware/weather-station/configs/config.example.h` — Template for per-station gitignored profiles (`configs/<station>.h`).
 - `compose.yml` — Full stack (`victoria-metrics`, `victoria-logs`, `victoria-traces`, `backend`, `frontend`, `vmbackup`).
 - `server/main.go` — Gin routes (`/health`, `/stations`, `/dados`), CORS, tracing/logging middleware.
 - `server/metrics.go` — VictoriaMetrics HTTP client (Prometheus import, `/api/v1/export`, label values).
@@ -23,11 +24,12 @@ Local weather station and observability stack:
 - `frontend/src/lib/MetricCard.svelte` — Summary metric card component.
 - `frontend/src/lib/LineChart.svelte` — Chart.js wrapper component.
 - `frontend/Caddyfile` & `frontend/Dockerfile` — Static SPA serving + `/api/*` reverse proxy.
-- `justfile` — Task runner recipes (`just backup-vm` for timestamped VictoriaMetrics backups to `./backups/<YYYY-MM-DD_HH-MM-SS>`).
+- `justfile` — Task runner recipes (`deploy`, `compile`, `flash`, `backup-vm`).
 
 ## Key Constraints & Conventions
 
-- **Arduino Uno hardware limits**: Flash usage is ~95% (`30842 / 32256` bytes). Avoid heavy libraries (e.g., `MD_Parola`). Pin `D10` is reserved for W5100 CS; MAX7219 CS must stay on `D7`; SD CS (`D4`) is pulled `HIGH`. W5100 only supports plain HTTP (no TLS).
+- **Arduino Uno hardware limits**: Flash usage is ~95% (`30720 / 32256` bytes). Avoid heavy libraries (e.g., `MD_Parola`). Pin `D10` is reserved for W5100 CS; MAX7219 CS must stay on `D7`; SD CS (`D4`) is pulled `HIGH`. W5100 only supports plain HTTP (no TLS).
+- **Per-station firmware config**: Keep station profiles under `firmware/weather-station/configs/<station>.h` (gitignored; template at `configs/config.example.h`). Do not leave a standalone `config.h` in `firmware/weather-station/` — `just compile` and `just flash` generate it temporarily and remove it on exit. Every station on the same LAN needs a unique MAC address.
 - **Backward compatibility**: The current sketch does not send a `station` field. Keep `POST /dados` defaulting missing `station` to `"default"`, and keep port `8080` exposed on `backend` so the Arduino does not need reflashing.
 - **Pure JSON API**: Do not serve HTML or HTMX fragments from `server/`. Keep CORS enabled for local dev outside Caddy.
 - **Non-blocking telemetry**: Logs sent to VictoriaLogs must remain asynchronous/non-blocking so observability outages do not break API requests. Attach `trace_id` and `span_id` whenever a valid span context exists.
@@ -50,12 +52,15 @@ cd server && go vet ./... && go build -o arduino-sensor-server .
 # Build frontend (matches Docker/Caddy config)
 VITE_API_URL=/api npm --prefix frontend run build
 
+# Pull latest changes and rebuild/restart stack
+just deploy
+
 # Run incremental VictoriaMetrics backup
 just backup-vm
 
-# Arduino compile / upload / monitor
-arduino-cli compile --fqbn arduino:avr:uno firmware/weather-station
-arduino-cli upload -p /dev/ttyUSB0 --fqbn arduino:avr:uno firmware/weather-station
+# Arduino compile / upload / monitor (ephemeral config.h from configs/<station>.h)
+just compile default
+just flash default /dev/ttyUSB0
 arduino-cli monitor -p /dev/ttyUSB0 -c baudrate=9600
 ```
 
