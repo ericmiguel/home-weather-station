@@ -1,17 +1,17 @@
 /*
- * Arduino Uno + Shield Ethernet W5100 + MAX7219 8x32 + DHT11 + BMP180
- * Modo misto (Opcao C):
- *   - Temp (29.4C), Umidade (54%) e Pressao (927hP): fixas e centralizadas por 2,5s
- *   - IP completo (192.168.2.106): deslizando da direita para a esquerda
- * Envia POST /dados em JSON para o servidor Go + Gin a cada 1 minuto.
+ * Arduino Uno + W5100 Ethernet Shield + MAX7219 8x32 + DHT11 + BMP180
+ * Mixed mode (Option C):
+ *   - Temp (29.4C), Humidity (54%), and Pressure (927hP): static and centered for 2.5s
+ *   - Full IP (192.168.2.106): scrolling from right to left
+ * Sends a JSON POST /dados request to the Go + Gin server every 1 minute.
  *
- * Pinagem MAX7219 (SPI compartilhado):
+ * MAX7219 pinout (shared SPI):
  *   VCC -> 5V | GND -> GND | DIN -> D11 | CLK -> D13 | CS -> D7
  *
- * Pinagem DHT11:
+ * DHT11 pinout:
  *   VCC -> A3 (HIGH/5V) | DATA -> D2 | GND -> GND
  *
- * Pinagem BMP180 (I2C):
+ * BMP180 pinout (I2C):
  *   VIN -> 3.3V | GND -> GND | SDA -> A4 | SCL -> A5
  *
  * Serial Monitor: 9600 baud
@@ -24,15 +24,30 @@
 #include <DHT.h>
 #include <Adafruit_BMP085.h>
 
-#define HARDWARE_TYPE MD_MAX72XX::FC16_HW
-#define MAX_DEVICES   4
+// Display hardware configuration (MAX7219 8x32 LED matrix)
+#define HARDWARE_TYPE MD_MAX72XX::FC16_HW // Module wiring layout for 4-in-1 FC16 matrices
+#define MAX_DEVICES   4                   // Number of chained 8x8 LED matrix modules
 
-#define DHTPIN  2
-#define DHTTYPE DHT11
+// DHT sensor configuration
+#define DHTPIN  2     // Digital pin connected to the DHT11 DATA line
+#define DHTTYPE DHT11 // Sensor model used by the DHT library
 
-const uint8_t SD_CS_PIN       = 4;
-const uint8_t MAX_CS_PIN      = 7;
-const uint8_t ETHERNET_CS_PIN = 10;
+// SPI chip-select (CS) pins
+const uint8_t SD_CS_PIN       = 4;  // W5100 onboard SD card CS (kept HIGH/disabled)
+const uint8_t MAX_CS_PIN      = 7;  // MAX7219 LED matrix CS
+const uint8_t ETHERNET_CS_PIN = 10; // W5100 Ethernet controller CS (reserved by shield)
+
+// Backend HTTP server configuration
+const IPAddress SERVER_IP(192, 168, 0, 245); // IP address of the host running the Go API
+const uint16_t SERVER_PORT = 8080;           // TCP port of the Go API
+
+// Timing and animation intervals (ms)
+const unsigned long SCROLL_DELAY_MS      = 45;    // Delay between horizontal scroll steps for the IP address
+const unsigned long SCREEN_INTERVAL_MS   = 2500;  // Duration each static reading stays on the display
+const unsigned long SENSOR_INTERVAL_MS   = 5000;  // Interval between DHT11 and BMP180 sensor reads
+const unsigned long POST_INTERVAL_MS     = 60000; // Interval between HTTP POST /dados submissions
+const unsigned long RETRY_INTERVAL_MS    = 8000;  // Delay before retrying DHCP after Ethernet loss/failure
+const unsigned long MAINTAIN_INTERVAL_MS = 30000; // Interval between Ethernet.maintain() lease renewals
 
 MD_MAX72XX mx = MD_MAX72XX(HARDWARE_TYPE, MAX_CS_PIN, MAX_DEVICES);
 DHT dht(DHTPIN, DHTTYPE);
@@ -40,66 +55,55 @@ Adafruit_BMP085 bmp;
 
 byte mac[] = { 0xDE, 0xAD, 0xBE, 0xEF, 0xFE, 0xED };
 
-const IPAddress SERVER_IP(192, 168, 0, 245);
-const uint16_t SERVER_PORT = 8080;
-
-float ultimaTempC = 0.0f;
-int ultimaUmidPct = 0;
-int ultimaPressHpa = 0;
+float lastTempC = 0.0f;
+int lastHumidityPct = 0;
+int lastPressureHpa = 0;
 
 char msgIP[20];
 char msgTemp[12];
-char msgUmid[12];
-char msgPress[12];
+char msgHumidity[12];
+char msgPressure[12];
 
-bool conectado = false;
+bool connected = false;
 bool bmpOk = false;
-uint8_t indiceTela = 0; // 0=Temp, 1=Umid, 2=Press, 3=IP (scroll)
+uint8_t screenIndex = 0; // 0=Temp, 1=Humidity, 2=Pressure, 3=IP (scroll)
 
-// Estado da rolagem do IP
-const unsigned long SCROLL_DELAY_MS = 45;
-unsigned long ultimoScroll = 0;
+// IP scrolling state
+unsigned long lastScrollTime = 0;
 uint8_t scrollCharIndex = 0;
 uint8_t scrollColIndex  = 0;
 uint8_t scrollCharWidth = 0;
 uint8_t scrollCharBuf[8];
-uint8_t scrollEspacoFinal = 0;
-bool scrollAtivo = false;
+uint8_t scrollTrailingCols = 0;
+bool scrollActive = false;
 
-// Intervalos de tempo (ms)
-const unsigned long TELA_INTERVAL_MS     = 2500;
-const unsigned long SENSOR_INTERVAL_MS   = 5000;
-const unsigned long POST_INTERVAL_MS     = 60000;
-const unsigned long RETRY_INTERVAL_MS    = 8000;
-const unsigned long MAINTAIN_INTERVAL_MS = 30000;
+unsigned long lastScreenTime     = 0;
+unsigned long lastSensorReadTime = 0;
+unsigned long lastPostTime       = 0;
+unsigned long lastRetryTime      = 0;
+unsigned long lastMaintainTime   = 0;
 
-unsigned long ultimaTela      = 0;
-unsigned long ultimaLeitura   = 0;
-unsigned long ultimoPost      = 0;
-unsigned long ultimaTentativa = 0;
-unsigned long ultimoMaintain  = 0;
-
-void mostrarTextoCentralizado(const char *texto) {
+void showCenteredText(const char *text) {
   uint8_t buf[8];
-  uint16_t larguraTotal = 0;
+  uint16_t totalWidth = 0;
 
-  for (uint8_t i = 0; texto[i] != '\0'; i++) {
-    larguraTotal += mx.getChar(texto[i], sizeof(buf), buf);
-    if (texto[i + 1] != '\0') {
-      larguraTotal += 1;
+  for (uint8_t i = 0; text[i] != '\0'; i++) {
+    totalWidth += mx.getChar(text[i], sizeof(buf), buf);
+    if (text[i + 1] != '\0') {
+      totalWidth += 1;
     }
   }
 
   const uint8_t maxCols = MAX_DEVICES * 8;
-  int16_t colInicio = maxCols - 1;
-  if (larguraTotal < maxCols) {
-    colInicio = (maxCols - 1) - ((maxCols - larguraTotal) / 2);
+  int16_t startCol = maxCols - 1;
+  if (totalWidth < maxCols) {
+    startCol = (maxCols - 1) - ((maxCols - totalWidth) / 2);
   }
 
   mx.clear();
-  int16_t col = colInicio;
-  for (uint8_t i = 0; texto[i] != '\0'; i++) {
-    uint8_t w = mx.getChar(texto[i], sizeof(buf), buf);
+  int16_t col = startCol;
+  for (uint8_t i = 0; text[i] != '\0'; i++) {
+    uint8_t w = mx.getChar(text[i], sizeof(buf), buf);
     for (uint8_t c = 0; c < w && col >= 0; c++) {
       mx.setColumn(col--, buf[c]);
     }
@@ -110,23 +114,23 @@ void mostrarTextoCentralizado(const char *texto) {
   }
 }
 
-void iniciarScrollIP() {
+void startIPScroll() {
   mx.clear();
   scrollCharIndex = 0;
   scrollColIndex = 0;
   scrollCharWidth = 0;
-  scrollEspacoFinal = 0;
-  scrollAtivo = true;
-  ultimoScroll = millis();
+  scrollTrailingCols = 0;
+  scrollActive = true;
+  lastScrollTime = millis();
 }
 
-// Retorna true quando o IP terminou de passar pela tela
-bool atualizarScrollIP() {
-  unsigned long agora = millis();
-  if (agora - ultimoScroll < SCROLL_DELAY_MS) {
+// Returns true once the IP has finished scrolling across the display
+bool updateIPScroll() {
+  unsigned long now = millis();
+  if (now - lastScrollTime < SCROLL_DELAY_MS) {
     return false;
   }
-  ultimoScroll = agora;
+  lastScrollTime = now;
 
   mx.transform(MD_MAX72XX::TSL);
 
@@ -143,10 +147,10 @@ bool atualizarScrollIP() {
       scrollCharIndex++;
     }
   } else {
-    if (scrollEspacoFinal < (MAX_DEVICES * 8)) {
-      scrollEspacoFinal++;
+    if (scrollTrailingCols < (MAX_DEVICES * 8)) {
+      scrollTrailingCols++;
     } else {
-      scrollAtivo = false;
+      scrollActive = false;
       return true;
     }
   }
@@ -155,75 +159,76 @@ bool atualizarScrollIP() {
   return false;
 }
 
-void formatarIP(IPAddress ip) {
+void formatIP(IPAddress ip) {
   snprintf(msgIP, sizeof(msgIP), "%u.%u.%u.%u", ip[0], ip[1], ip[2], ip[3]);
 }
 
-void lerSensores() {
+void readSensors() {
   float h = dht.readHumidity();
-  float tDht = dht.readTemperature();
+  float dhtTemp = dht.readTemperature();
 
   if (isnan(h)) {
-    strncpy(msgUmid, "--%", sizeof(msgUmid));
-    ultimaUmidPct = 0;
+    strncpy(msgHumidity, "--%", sizeof(msgHumidity));
+    lastHumidityPct = 0;
   } else {
-    ultimaUmidPct = (int)(h + 0.5f);
-    snprintf(msgUmid, sizeof(msgUmid), "%d%%", ultimaUmidPct);
+    lastHumidityPct = (int)(h + 0.5f);
+    snprintf(msgHumidity, sizeof(msgHumidity), "%d%%", lastHumidityPct);
   }
 
   if (bmpOk) {
-    float tBmp = bmp.readTemperature();
-    int32_t pressaoPa = bmp.readPressure();
-    ultimaTempC = tBmp;
-    int tempDec = (int)(tBmp * 10.0f);
+    float bmpTemp = bmp.readTemperature();
+    int32_t pressurePa = bmp.readPressure();
+    lastTempC = bmpTemp;
+    int tempDec = (int)(bmpTemp * 10.0f);
     int tempInt = tempDec / 10;
     int tempFrac = abs(tempDec % 10);
-    ultimaPressHpa = (int)(pressaoPa / 100L);
+    lastPressureHpa = (int)(pressurePa / 100L);
 
     if (tempDec < 0 && tempInt == 0) {
       snprintf(msgTemp, sizeof(msgTemp), "-0.%dC", tempFrac);
     } else {
       snprintf(msgTemp, sizeof(msgTemp), "%d.%dC", tempInt, tempFrac);
     }
-    snprintf(msgPress, sizeof(msgPress), "%dhP", ultimaPressHpa);
+    snprintf(msgPressure, sizeof(msgPressure), "%dhP", lastPressureHpa);
   } else {
-    strncpy(msgPress, "--hP", sizeof(msgPress));
-    ultimaPressHpa = 0;
-    if (isnan(tDht)) {
+    strncpy(msgPressure, "--hP", sizeof(msgPressure));
+    lastPressureHpa = 0;
+    if (isnan(dhtTemp)) {
       strncpy(msgTemp, "--C", sizeof(msgTemp));
-      ultimaTempC = 0.0f;
+      lastTempC = 0.0f;
     } else {
-      ultimaTempC = tDht;
-      snprintf(msgTemp, sizeof(msgTemp), "%dC", (int)(tDht + 0.5f));
+      lastTempC = dhtTemp;
+      snprintf(msgTemp, sizeof(msgTemp), "%dC", (int)(dhtTemp + 0.5f));
     }
   }
 
   Serial.print(F("T:"));
   Serial.print(msgTemp);
   Serial.print(F(" U:"));
-  Serial.print(msgUmid);
+  Serial.print(msgHumidity);
   Serial.print(F(" P:"));
-  Serial.println(msgPress);
+  Serial.println(msgPressure);
 }
 
-void enviarPostHTTP() {
-  if (!conectado) {
+void sendHttpPost() {
+  if (!connected) {
     return;
   }
 
-  int tempDec = (int)(ultimaTempC * 10.0f);
+  int tempDec = (int)(lastTempC * 10.0f);
   int tempInt = tempDec / 10;
   int tempFrac = abs(tempDec % 10);
 
+  // Keep JSON field names ("temp", "umid", "press", "ip") aligned with the Go API
   char body[80];
   if (tempDec < 0 && tempInt == 0) {
     snprintf(body, sizeof(body),
       "{\"temp\":-0.%d,\"umid\":%d,\"press\":%d,\"ip\":\"%s\"}",
-      tempFrac, ultimaUmidPct, ultimaPressHpa, msgIP);
+      tempFrac, lastHumidityPct, lastPressureHpa, msgIP);
   } else {
     snprintf(body, sizeof(body),
       "{\"temp\":%d.%d,\"umid\":%d,\"press\":%d,\"ip\":\"%s\"}",
-      tempInt, tempFrac, ultimaUmidPct, ultimaPressHpa, msgIP);
+      tempInt, tempFrac, lastHumidityPct, lastPressureHpa, msgIP);
   }
 
   EthernetClient client;
@@ -246,8 +251,8 @@ void enviarPostHTTP() {
   client.println();
   client.print(body);
 
-  unsigned long inicio = millis();
-  while (!client.available() && (millis() - inicio < 2000)) {
+  unsigned long startTime = millis();
+  while (!client.available() && (millis() - startTime < 2000)) {
     delay(5);
   }
 
@@ -262,8 +267,8 @@ void enviarPostHTTP() {
   client.stop();
 }
 
-bool tentarConectarEthernet() {
-  mostrarTextoCentralizado("DHCP");
+bool connectEthernet() {
+  showCenteredText("DHCP");
 
   Ethernet.init(ETHERNET_CS_PIN);
   if (Ethernet.begin(mac) == 0 ||
@@ -273,33 +278,33 @@ bool tentarConectarEthernet() {
     return false;
   }
 
-  formatarIP(Ethernet.localIP());
+  formatIP(Ethernet.localIP());
   Serial.print(F("IP:"));
   Serial.println(msgIP);
   return true;
 }
 
-void mostrarProximaTela() {
-  scrollAtivo = false;
-  switch (indiceTela) {
+void showNextScreen() {
+  scrollActive = false;
+  switch (screenIndex) {
     case 0:
-      mostrarTextoCentralizado(msgTemp);
+      showCenteredText(msgTemp);
       break;
     case 1:
-      mostrarTextoCentralizado(msgUmid);
+      showCenteredText(msgHumidity);
       break;
     case 2:
-      mostrarTextoCentralizado(msgPress);
+      showCenteredText(msgPressure);
       break;
     case 3:
-      if (conectado) {
-        iniciarScrollIP();
+      if (connected) {
+        startIPScroll();
       } else {
-        mostrarTextoCentralizado("NO IP");
+        showCenteredText("NO IP");
       }
       break;
   }
-  indiceTela = (indiceTela + 1) % 4;
+  screenIndex = (screenIndex + 1) % 4;
 }
 
 void setup() {
@@ -318,75 +323,75 @@ void setup() {
 
   mx.begin();
   mx.control(MD_MAX72XX::INTENSITY, 3);
-  mostrarTextoCentralizado("INIT");
+  showCenteredText("INIT");
 
   dht.begin();
   bmpOk = bmp.begin();
   Serial.println(bmpOk ? F("BMP OK") : F("BMP ERR"));
 
   delay(1500);
-  lerSensores();
+  readSensors();
 
-  conectado = tentarConectarEthernet();
-  if (conectado) {
-    enviarPostHTTP();
+  connected = connectEthernet();
+  if (connected) {
+    sendHttpPost();
   }
 
-  indiceTela = 0;
-  mostrarProximaTela();
+  screenIndex = 0;
+  showNextScreen();
 
-  unsigned long agora = millis();
-  ultimaTela = agora;
-  ultimaLeitura = agora;
-  ultimoPost = agora;
-  ultimaTentativa = agora;
-  ultimoMaintain = agora;
+  unsigned long now = millis();
+  lastScreenTime = now;
+  lastSensorReadTime = now;
+  lastPostTime = now;
+  lastRetryTime = now;
+  lastMaintainTime = now;
 }
 
 void loop() {
-  unsigned long agora = millis();
+  unsigned long now = millis();
 
-  if (scrollAtivo) {
-    if (atualizarScrollIP()) {
-      mostrarProximaTela();
-      ultimaTela = agora;
+  if (scrollActive) {
+    if (updateIPScroll()) {
+      showNextScreen();
+      lastScreenTime = now;
     }
-  } else if (agora - ultimaTela >= TELA_INTERVAL_MS) {
-    ultimaTela = agora;
-    mostrarProximaTela();
+  } else if (now - lastScreenTime >= SCREEN_INTERVAL_MS) {
+    lastScreenTime = now;
+    showNextScreen();
   }
 
-  if (agora - ultimaLeitura >= SENSOR_INTERVAL_MS) {
-    ultimaLeitura = agora;
-    lerSensores();
+  if (now - lastSensorReadTime >= SENSOR_INTERVAL_MS) {
+    lastSensorReadTime = now;
+    readSensors();
   }
 
-  if (conectado) {
-    if (agora - ultimoPost >= POST_INTERVAL_MS) {
-      ultimoPost = agora;
-      enviarPostHTTP();
+  if (connected) {
+    if (now - lastPostTime >= POST_INTERVAL_MS) {
+      lastPostTime = now;
+      sendHttpPost();
     }
 
-    if (agora - ultimoMaintain >= MAINTAIN_INTERVAL_MS) {
-      ultimoMaintain = agora;
+    if (now - lastMaintainTime >= MAINTAIN_INTERVAL_MS) {
+      lastMaintainTime = now;
 
       if (Ethernet.linkStatus() == LinkOFF) {
-        conectado = false;
+        connected = false;
         return;
       }
 
-      byte statusMaintain = Ethernet.maintain();
-      if (statusMaintain == 1 || statusMaintain == 3) {
-        conectado = false;
-      } else if (statusMaintain == 2 || statusMaintain == 4) {
-        formatarIP(Ethernet.localIP());
+      byte maintainStatus = Ethernet.maintain();
+      if (maintainStatus == 1 || maintainStatus == 3) {
+        connected = false;
+      } else if (maintainStatus == 2 || maintainStatus == 4) {
+        formatIP(Ethernet.localIP());
       }
     }
   } else {
-    if (agora - ultimaTentativa >= RETRY_INTERVAL_MS) {
-      ultimaTentativa = agora;
-      conectado = tentarConectarEthernet();
-      ultimoMaintain = millis();
+    if (now - lastRetryTime >= RETRY_INTERVAL_MS) {
+      lastRetryTime = now;
+      connected = connectEthernet();
+      lastMaintainTime = millis();
     }
   }
 }
