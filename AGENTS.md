@@ -5,14 +5,14 @@ Guidelines for AI coding agents working in this repository.
 ## Project Overview
 
 Local weather station and observability stack:
-- **Firmware (`firmware/meteorological-station/meteorological-station.ino`)**: Arduino Uno + Ethernet Shield W5100 + MAX7219 8×32 LED matrix + DHT11 + BMP180. Posts JSON readings over plain HTTP every 60s to `:8080/dados`.
+- **Firmware (`firmware/weather-station/weather-station.ino`)**: Arduino Uno + Ethernet Shield W5100 + MAX7219 8×32 LED matrix + DHT11 + BMP180. Posts JSON readings over plain HTTP every 60s to `:8080/dados`.
 - **Backend (`server/`)**: Go + Gin REST API (`main.go`, `metrics.go`, `telemetry.go`). Writes/queries metrics in **VictoriaMetrics**, emits async structured JSON logs to **VictoriaLogs**, and exports OpenTelemetry traces to **VictoriaTraces**.
 - **Frontend (`frontend/`)**: Svelte 5 + Vite + Tailwind CSS v4 + Chart.js, served by **Caddy** (proxies `/api/*` → `backend:8080`, stripping the `/api` prefix).
 - **Orchestration (`compose.yml`)**: Single Compose file running all 5 services plus an on-demand `vmbackup` job (`profiles: ["backup"]`).
 
 ## Repository Map
 
-- `firmware/meteorological-station/meteorological-station.ino` — Arduino sketch (kept in a matching folder name as required by `arduino-cli`).
+- `firmware/weather-station/weather-station.ino` — Arduino sketch (kept in a matching folder name as required by `arduino-cli`).
 - `compose.yml` — Full stack (`victoria-metrics`, `victoria-logs`, `victoria-traces`, `backend`, `frontend`, `vmbackup`).
 - `server/main.go` — Gin routes (`/health`, `/stations`, `/dados`), CORS, tracing/logging middleware.
 - `server/metrics.go` — VictoriaMetrics HTTP client (Prometheus import, `/api/v1/export`, label values).
@@ -54,8 +54,8 @@ VITE_API_URL=/api npm --prefix frontend run build
 just backup-vm
 
 # Arduino compile / upload / monitor
-arduino-cli compile --fqbn arduino:avr:uno firmware/meteorological-station
-arduino-cli upload -p /dev/ttyUSB0 --fqbn arduino:avr:uno firmware/meteorological-station
+arduino-cli compile --fqbn arduino:avr:uno firmware/weather-station
+arduino-cli upload -p /dev/ttyUSB0 --fqbn arduino:avr:uno firmware/weather-station
 arduino-cli monitor -p /dev/ttyUSB0 -c baudrate=9600
 ```
 

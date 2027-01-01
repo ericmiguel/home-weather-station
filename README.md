@@ -101,7 +101,7 @@ Runs in mixed mode (`FC16_HW`, `MAX_DEVICES = 4`, brightness `3/15`):
 
 ### Network Settings in Sketch
 
-In [`firmware/meteorological-station/meteorological-station.ino`](firmware/meteorological-station/meteorological-station.ino), adjust as needed:
+In [`firmware/weather-station/weather-station.ino`](firmware/weather-station/weather-station.ino), adjust as needed:
 
 ```cpp
 byte mac[] = { 0xDE, 0xAD, 0xBE, 0xEF, 0xFE, 0xED };
@@ -115,8 +115,8 @@ The Arduino Uno with W5100 uses plain HTTP (no HTTPS/TLS).
 ### Compile, upload, and monitor
 
 ```bash
-arduino-cli compile --fqbn arduino:avr:uno firmware/meteorological-station
-arduino-cli upload -p /dev/ttyUSB0 --fqbn arduino:avr:uno firmware/meteorological-station
+arduino-cli compile --fqbn arduino:avr:uno firmware/weather-station
+arduino-cli upload -p /dev/ttyUSB0 --fqbn arduino:avr:uno firmware/weather-station
 arduino-cli monitor -p /dev/ttyUSB0 -c baudrate=9600
 ```
 
