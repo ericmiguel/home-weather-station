@@ -96,7 +96,7 @@ On the blue 3-pin PCB module, the pull-up resistor is built in. For the bare 4-p
 Required for the build, flash, and monitor recipes in [`justfile`](justfile):
 - [`arduino-cli`](https://arduino.github.io/arduino-cli/) (compiling, uploading, and monitoring)
 - [`just`](https://github.com/casey/just) (task runner)
-- [`jq`](https://jqlang.github.io/jq/) (used by [`scripts/resolve-serial-port.sh`](scripts/resolve-serial-port.sh) for serial port auto-detection)
+- [`jq`](https://jqlang.github.io/jq/) (used by [`firmware/scripts/resolve-serial-port.sh`](firmware/scripts/resolve-serial-port.sh) for serial port auto-detection)
 
 ### Libraries
 

@@ -19,7 +19,7 @@ compile station="default":
 flash station="default" port="":
     #!/usr/bin/env bash
     set -euo pipefail
-    PORT=$(./scripts/resolve-serial-port.sh "{{port}}")
+    PORT=$(./firmware/scripts/resolve-serial-port.sh "{{port}}")
     echo "Using serial port: ${PORT}"
     trap 'rm -f firmware/weather-station/config.h' EXIT
     cp "firmware/weather-station/configs/{{station}}.h" firmware/weather-station/config.h
@@ -30,7 +30,7 @@ flash station="default" port="":
 monitor port="":
     #!/usr/bin/env bash
     set -euo pipefail
-    PORT=$(./scripts/resolve-serial-port.sh "{{port}}")
+    PORT=$(./firmware/scripts/resolve-serial-port.sh "{{port}}")
     echo "Monitoring serial port: ${PORT}"
     arduino-cli monitor -p "${PORT}" -c baudrate=9600
 
