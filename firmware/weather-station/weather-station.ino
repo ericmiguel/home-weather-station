@@ -1,18 +1,21 @@
-/*
- * Arduino Uno + W5100 Ethernet Shield + MAX7219 8x32 + DHT11 + BMP180
- * Mixed mode (Option C):
- *   - Temp (29.4C), Humidity (54%), and Pressure (927hP): static and centered for 2.5s
- *   - Full IP (192.168.2.106): scrolling from right to left
- * Sends a JSON POST /dados request to the Go + Gin server every 1 minute.
+/**
+ * @file weather-station.ino
+ * @brief Arduino Uno weather station with W5100 Ethernet, MAX7219 8x32 matrix, DHT11, and BMP180.
  *
- * MAX7219 pinout (shared SPI):
- *   VCC -> 5V | GND -> GND | DIN -> D11 | CLK -> D13 | CS -> D7
+ * Display behavior (mixed mode):
+ *   - Temperature (e.g. `29.4C`), humidity (e.g. `54%`), and pressure (e.g. `927hP`):
+ *     static and centered for `SCREEN_INTERVAL_MS`.
+ *   - Full IP address (e.g. `192.168.2.106`): scrolled from right to left.
  *
- * DHT11 pinout:
- *   VCC -> A3 (HIGH/5V) | DATA -> D2 | GND -> GND
+ * Telemetry:
+ *   - Posts JSON readings to `POST /dados` over plain HTTP (W5100 does not support TLS)
+ *     every `POST_INTERVAL_MS`.
  *
- * BMP180 pinout (I2C):
- *   VIN -> 3.3V | GND -> GND | SDA -> A4 | SCL -> A5
+ * Pinout:
+ *   - MAX7219 (shared SPI): VCC -> 5V | GND -> GND | DIN -> D11 | CLK -> D13 | CS -> D7
+ *   - DHT11:                VCC -> A3 (driven HIGH/5V) | DATA -> D2 | GND -> GND
+ *   - BMP180 (I2C):         VIN -> 3.3V | GND -> GND | SDA -> A4 | SCL -> A5
+ *   - W5100 Ethernet:       CS -> D10 (reserved) | SD CS -> D4 (pulled HIGH/disabled)
  *
  * Serial Monitor: 9600 baud
  */
@@ -53,22 +56,26 @@ MD_MAX72XX mx = MD_MAX72XX(HARDWARE_TYPE, MAX_CS_PIN, MAX_DEVICES);
 DHT dht(DHTPIN, DHTTYPE);
 Adafruit_BMP085 bmp;
 
+// Non-const because Ethernet.begin() expects a mutable uint8_t* buffer
 byte mac[] = { 0xDE, 0xAD, 0xBE, 0xEF, 0xFE, 0xED };
 
+// Latest numeric sensor readings
 float lastTempC = 0.0f;
 int lastHumidityPct = 0;
 int lastPressureHpa = 0;
 
+// Formatted strings displayed on the LED matrix and logged over Serial
 char msgIP[20];
 char msgTemp[12];
 char msgHumidity[12];
 char msgPressure[12];
 
+// Runtime state
 bool connected = false;
 bool bmpOk = false;
 uint8_t screenIndex = 0; // 0=Temp, 1=Humidity, 2=Pressure, 3=IP (scroll)
 
-// IP scrolling state
+// IP scrolling state machine
 unsigned long lastScrollTime = 0;
 uint8_t scrollCharIndex = 0;
 uint8_t scrollColIndex  = 0;
@@ -77,12 +84,23 @@ uint8_t scrollCharBuf[8];
 uint8_t scrollTrailingCols = 0;
 bool scrollActive = false;
 
+// Scheduler timestamps (ms, compared using wrap-safe unsigned subtraction)
 unsigned long lastScreenTime     = 0;
 unsigned long lastSensorReadTime = 0;
 unsigned long lastPostTime       = 0;
 unsigned long lastRetryTime      = 0;
 unsigned long lastMaintainTime   = 0;
 
+/**
+ * @brief Checks whether a periodic interval has elapsed and advances its timestamp.
+ *
+ * Uses unsigned subtraction so `millis()` wrap-around (~49 days) is handled safely.
+ *
+ * @param now        Current `millis()` timestamp.
+ * @param lastRun    Reference to the task's previous execution timestamp; updated when due.
+ * @param intervalMs Period in milliseconds.
+ * @return `true` if the interval has elapsed and `lastRun` was updated.
+ */
 static bool isDue(unsigned long now, unsigned long &lastRun, unsigned long intervalMs) {
   if (now - lastRun < intervalMs) {
     return false;
@@ -91,6 +109,17 @@ static bool isDue(unsigned long now, unsigned long &lastRun, unsigned long inter
   return true;
 }
 
+/**
+ * @brief Formats a temperature with one decimal place (avoids pulling in float `printf`).
+ *
+ * AVR's `snprintf` disables `%f` by default, so the value is split into integer and
+ * tenths parts, explicitly handling negative values in `(-1.0, 0.0)` as `-0.x`.
+ *
+ * @param out    Destination buffer.
+ * @param size   Size of `out` in bytes.
+ * @param tempC  Temperature in degrees Celsius.
+ * @param suffix Trailing unit string (e.g. `"C"` for display, `""` for JSON).
+ */
 static void formatTempValue(char *out, size_t size, float tempC, const char *suffix) {
   int tempDec = (int)(tempC * 10.0f);
   int tempInt = tempDec / 10;
@@ -103,6 +132,14 @@ static void formatTempValue(char *out, size_t size, float tempC, const char *suf
   snprintf(out, size, "%d.%d%s", tempInt, tempFrac, suffix);
 }
 
+/**
+ * @brief Renders a short ASCII string centered horizontally on the 8x32 LED matrix.
+ *
+ * Calculates total glyph width (including 1 blank column between characters) and clips
+ * from the right if the string exceeds the matrix width.
+ *
+ * @param text Null-terminated string to display.
+ */
 static void showCenteredText(const char *text) {
   uint8_t buf[8];
   uint16_t totalWidth = 0;
@@ -110,7 +147,7 @@ static void showCenteredText(const char *text) {
   for (uint8_t i = 0; text[i] != '\0'; i++) {
     totalWidth += mx.getChar(text[i], sizeof(buf), buf);
     if (text[i + 1] != '\0') {
-      totalWidth += 1;
+      totalWidth += 1; // 1-column inter-character spacing
     }
   }
 
@@ -127,13 +164,16 @@ static void showCenteredText(const char *text) {
     for (uint8_t c = 0; c < w && col >= 0; c++) {
       mx.setColumn(col--, buf[c]);
     }
-    col--;
+    col--; // Gap column after each glyph
     if (col < 0) {
       break;
     }
   }
 }
 
+/**
+ * @brief Clears the matrix and resets the state machine to begin scrolling `msgIP`.
+ */
 static void startIPScroll() {
   mx.clear();
   scrollCharIndex = 0;
@@ -144,6 +184,15 @@ static void startIPScroll() {
   lastScrollTime = millis();
 }
 
+/**
+ * @brief Returns the next 8-bit bitmap column for the scrolling IP string.
+ *
+ * Emits glyph columns followed by a 1-column gap after each character, then pads
+ * `MAX_DEVICES * 8` blank columns so the last digit exits the matrix completely.
+ *
+ * @param finished Set to `true` once the trailing blank columns have completed.
+ * @return Column bitmap to write into column `0` (rightmost edge).
+ */
 static uint8_t nextScrollColumn(bool &finished) {
   finished = false;
 
@@ -164,18 +213,24 @@ static uint8_t nextScrollColumn(bool &finished) {
     return scrollCharBuf[scrollColIndex++];
   }
 
+  // Gap column between characters before advancing to the next glyph
   scrollColIndex = 0;
   scrollCharIndex++;
   return 0x00;
 }
 
-// Returns true once the IP has finished scrolling across the display
+/**
+ * @brief Advances the IP scrolling animation by one column when `SCROLL_DELAY_MS` elapses.
+ *
+ * @param now Current `millis()` timestamp.
+ * @return `true` when the full IP address has finished scrolling across the display.
+ */
 static bool updateIPScroll(unsigned long now) {
   if (!isDue(now, lastScrollTime, SCROLL_DELAY_MS)) {
     return false;
   }
 
-  mx.transform(MD_MAX72XX::TSL);
+  mx.transform(MD_MAX72XX::TSL); // Shift existing pixels left by one column
 
   bool finished = false;
   uint8_t colData = nextScrollColumn(finished);
@@ -188,10 +243,22 @@ static bool updateIPScroll(unsigned long now) {
   return false;
 }
 
+/**
+ * @brief Formats an `IPAddress` as dotted-quad ASCII into `msgIP`.
+ *
+ * @param ip IPv4 address assigned by DHCP.
+ */
 static void formatIP(IPAddress ip) {
   snprintf(msgIP, sizeof(msgIP), "%u.%u.%u.%u", ip[0], ip[1], ip[2], ip[3]);
 }
 
+/**
+ * @brief Updates humidity state and display buffer from a DHT11 reading.
+ *
+ * Sets `"--%"` and `0` when the sensor returns `NaN`.
+ *
+ * @param humidity Relative humidity percentage from `dht.readHumidity()`.
+ */
 static void updateHumidity(float humidity) {
   if (isnan(humidity)) {
     strncpy(msgHumidity, "--%", sizeof(msgHumidity));
@@ -202,13 +269,23 @@ static void updateHumidity(float humidity) {
   snprintf(msgHumidity, sizeof(msgHumidity), "%d%%", lastHumidityPct);
 }
 
+/**
+ * @brief Reads higher-precision temperature and barometric pressure from the BMP180.
+ */
 static void updateFromBmp() {
   lastTempC = bmp.readTemperature();
-  lastPressureHpa = (int)(bmp.readPressure() / 100L);
+  lastPressureHpa = (int)(bmp.readPressure() / 100L); // Convert Pa to hPa
   formatTempValue(msgTemp, sizeof(msgTemp), lastTempC, "C");
   snprintf(msgPressure, sizeof(msgPressure), "%dhP", lastPressureHpa);
 }
 
+/**
+ * @brief Fallback used when the BMP180 is unavailable: reads integer temperature from DHT11.
+ *
+ * Clears pressure to `"--hP"` and `0`, and uses `"--C"` if the DHT11 reading is `NaN`.
+ *
+ * @param dhtTemp Temperature in degrees Celsius from `dht.readTemperature()`.
+ */
 static void updateFromDhtFallback(float dhtTemp) {
   strncpy(msgPressure, "--hP", sizeof(msgPressure));
   lastPressureHpa = 0;
@@ -222,6 +299,12 @@ static void updateFromDhtFallback(float dhtTemp) {
   snprintf(msgTemp, sizeof(msgTemp), "%dC", (int)(dhtTemp + 0.5f));
 }
 
+/**
+ * @brief Reads humidity, temperature, and pressure from available sensors and logs to Serial.
+ *
+ * Prefers the BMP180 for temperature (0.1 C resolution); falls back to the DHT11 if
+ * BMP180 initialization failed at boot.
+ */
 static void readSensors() {
   updateHumidity(dht.readHumidity());
   if (bmpOk) {
@@ -238,6 +321,12 @@ static void readSensors() {
   Serial.println(msgPressure);
 }
 
+/**
+ * @brief Sends the latest readings as a JSON `POST /dados` request over plain HTTP.
+ *
+ * No-ops when disconnected. Waits up to 2000 ms for the HTTP status line and logs it
+ * to Serial (or `"TIMEOUT"` / `"ERR"` on failure).
+ */
 static void sendHttpPost() {
   if (!connected) {
     return;
@@ -288,6 +377,13 @@ static void sendHttpPost() {
   client.stop();
 }
 
+/**
+ * @brief Initializes the W5100 Ethernet shield and acquires an IPv4 address via DHCP.
+ *
+ * Shows `"DHCP"` on the matrix while negotiating.
+ *
+ * @return `true` if Ethernet hardware is present, link is up, and DHCP succeeded.
+ */
 static bool connectEthernet() {
   showCenteredText("DHCP");
 
@@ -305,6 +401,11 @@ static bool connectEthernet() {
   return true;
 }
 
+/**
+ * @brief Displays the next screen in the rotation cycle (Temp -> Humidity -> Pressure -> IP).
+ *
+ * Shows `"NO IP"` on the IP slot if Ethernet is currently disconnected.
+ */
 static void showNextScreen() {
   scrollActive = false;
   switch (screenIndex) {
@@ -328,6 +429,11 @@ static void showNextScreen() {
   screenIndex = (screenIndex + 1) % 4;
 }
 
+/**
+ * @brief Drives either the active IP scroll animation or static screen rotation.
+ *
+ * @param now Current `millis()` timestamp.
+ */
 static void updateDisplay(unsigned long now) {
   if (scrollActive) {
     if (updateIPScroll(now)) {
@@ -342,6 +448,13 @@ static void updateDisplay(unsigned long now) {
   }
 }
 
+/**
+ * @brief Checks physical link status and renews the DHCP lease via `Ethernet.maintain()`.
+ *
+ * Return codes from `Ethernet.maintain()`:
+ *   - `1` (renew fail) / `3` (rebind fail): mark disconnected so retry loop runs.
+ *   - `2` (renew ok)   / `4` (rebind ok):   refresh formatted IP buffer.
+ */
 static void maintainEthernet() {
   if (Ethernet.linkStatus() == LinkOFF) {
     connected = false;
@@ -356,6 +469,11 @@ static void maintainEthernet() {
   }
 }
 
+/**
+ * @brief Manages periodic HTTP posting, DHCP lease renewal, and reconnection retries.
+ *
+ * @param now Current `millis()` timestamp.
+ */
 static void updateNetwork(unsigned long now) {
   if (!connected) {
     if (isDue(now, lastRetryTime, RETRY_INTERVAL_MS)) {
@@ -373,7 +491,11 @@ static void updateNetwork(unsigned long now) {
   }
 }
 
+/**
+ * @brief Configures SPI chip-select pins, peripherals, initial sensor read, and DHCP.
+ */
 void setup() {
+  // Deselect all SPI devices before initializing the bus
   pinMode(SD_CS_PIN, OUTPUT);
   digitalWrite(SD_CS_PIN, HIGH);
   pinMode(ETHERNET_CS_PIN, OUTPUT);
@@ -381,6 +503,7 @@ void setup() {
   pinMode(MAX_CS_PIN, OUTPUT);
   digitalWrite(MAX_CS_PIN, HIGH);
 
+  // Power the DHT11 module from pin A3 (5V HIGH)
   pinMode(A3, OUTPUT);
   digitalWrite(A3, HIGH);
 
@@ -388,14 +511,14 @@ void setup() {
   while (!Serial && millis() < 2000) {}
 
   mx.begin();
-  mx.control(MD_MAX72XX::INTENSITY, 3);
+  mx.control(MD_MAX72XX::INTENSITY, 3); // Brightness 3/15
   showCenteredText("INIT");
 
   dht.begin();
   bmpOk = bmp.begin();
   Serial.println(bmpOk ? F("BMP OK") : F("BMP ERR"));
 
-  delay(1500);
+  delay(1500); // Allow sensors to stabilize before first reading
   readSensors();
 
   connected = connectEthernet();
@@ -414,6 +537,9 @@ void setup() {
   lastMaintainTime = now;
 }
 
+/**
+ * @brief Main cooperative loop dispatching display, sensor, and network tasks.
+ */
 void loop() {
   unsigned long now = millis();
   updateDisplay(now);
