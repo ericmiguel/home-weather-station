@@ -83,7 +83,27 @@ unsigned long lastPostTime       = 0;
 unsigned long lastRetryTime      = 0;
 unsigned long lastMaintainTime   = 0;
 
-void showCenteredText(const char *text) {
+static bool isDue(unsigned long now, unsigned long &lastRun, unsigned long intervalMs) {
+  if (now - lastRun < intervalMs) {
+    return false;
+  }
+  lastRun = now;
+  return true;
+}
+
+static void formatTempValue(char *out, size_t size, float tempC, const char *suffix) {
+  int tempDec = (int)(tempC * 10.0f);
+  int tempInt = tempDec / 10;
+  int tempFrac = abs(tempDec % 10);
+
+  if (tempDec < 0 && tempInt == 0) {
+    snprintf(out, size, "-0.%d%s", tempFrac, suffix);
+    return;
+  }
+  snprintf(out, size, "%d.%d%s", tempInt, tempFrac, suffix);
+}
+
+static void showCenteredText(const char *text) {
   uint8_t buf[8];
   uint16_t totalWidth = 0;
 
@@ -114,7 +134,7 @@ void showCenteredText(const char *text) {
   }
 }
 
-void startIPScroll() {
+static void startIPScroll() {
   mx.clear();
   scrollCharIndex = 0;
   scrollColIndex = 0;
@@ -124,82 +144,90 @@ void startIPScroll() {
   lastScrollTime = millis();
 }
 
+static uint8_t nextScrollColumn(bool &finished) {
+  finished = false;
+
+  if (msgIP[scrollCharIndex] == '\0') {
+    if (scrollTrailingCols >= (MAX_DEVICES * 8)) {
+      finished = true;
+      return 0x00;
+    }
+    scrollTrailingCols++;
+    return 0x00;
+  }
+
+  if (scrollColIndex == 0) {
+    scrollCharWidth = mx.getChar(msgIP[scrollCharIndex], sizeof(scrollCharBuf), scrollCharBuf);
+  }
+
+  if (scrollColIndex < scrollCharWidth) {
+    return scrollCharBuf[scrollColIndex++];
+  }
+
+  scrollColIndex = 0;
+  scrollCharIndex++;
+  return 0x00;
+}
+
 // Returns true once the IP has finished scrolling across the display
-bool updateIPScroll() {
-  unsigned long now = millis();
-  if (now - lastScrollTime < SCROLL_DELAY_MS) {
+static bool updateIPScroll(unsigned long now) {
+  if (!isDue(now, lastScrollTime, SCROLL_DELAY_MS)) {
     return false;
   }
-  lastScrollTime = now;
 
   mx.transform(MD_MAX72XX::TSL);
 
-  uint8_t colData = 0x00;
-  if (msgIP[scrollCharIndex] != '\0') {
-    if (scrollColIndex == 0) {
-      scrollCharWidth = mx.getChar(msgIP[scrollCharIndex], sizeof(scrollCharBuf), scrollCharBuf);
-    }
-    if (scrollColIndex < scrollCharWidth) {
-      colData = scrollCharBuf[scrollColIndex++];
-    } else {
-      colData = 0x00;
-      scrollColIndex = 0;
-      scrollCharIndex++;
-    }
-  } else {
-    if (scrollTrailingCols < (MAX_DEVICES * 8)) {
-      scrollTrailingCols++;
-    } else {
-      scrollActive = false;
-      return true;
-    }
+  bool finished = false;
+  uint8_t colData = nextScrollColumn(finished);
+  if (finished) {
+    scrollActive = false;
+    return true;
   }
 
   mx.setColumn(0, colData);
   return false;
 }
 
-void formatIP(IPAddress ip) {
+static void formatIP(IPAddress ip) {
   snprintf(msgIP, sizeof(msgIP), "%u.%u.%u.%u", ip[0], ip[1], ip[2], ip[3]);
 }
 
-void readSensors() {
-  float h = dht.readHumidity();
-  float dhtTemp = dht.readTemperature();
-
-  if (isnan(h)) {
+static void updateHumidity(float humidity) {
+  if (isnan(humidity)) {
     strncpy(msgHumidity, "--%", sizeof(msgHumidity));
     lastHumidityPct = 0;
-  } else {
-    lastHumidityPct = (int)(h + 0.5f);
-    snprintf(msgHumidity, sizeof(msgHumidity), "%d%%", lastHumidityPct);
+    return;
   }
+  lastHumidityPct = (int)(humidity + 0.5f);
+  snprintf(msgHumidity, sizeof(msgHumidity), "%d%%", lastHumidityPct);
+}
 
+static void updateFromBmp() {
+  lastTempC = bmp.readTemperature();
+  lastPressureHpa = (int)(bmp.readPressure() / 100L);
+  formatTempValue(msgTemp, sizeof(msgTemp), lastTempC, "C");
+  snprintf(msgPressure, sizeof(msgPressure), "%dhP", lastPressureHpa);
+}
+
+static void updateFromDhtFallback(float dhtTemp) {
+  strncpy(msgPressure, "--hP", sizeof(msgPressure));
+  lastPressureHpa = 0;
+
+  if (isnan(dhtTemp)) {
+    strncpy(msgTemp, "--C", sizeof(msgTemp));
+    lastTempC = 0.0f;
+    return;
+  }
+  lastTempC = dhtTemp;
+  snprintf(msgTemp, sizeof(msgTemp), "%dC", (int)(dhtTemp + 0.5f));
+}
+
+static void readSensors() {
+  updateHumidity(dht.readHumidity());
   if (bmpOk) {
-    float bmpTemp = bmp.readTemperature();
-    int32_t pressurePa = bmp.readPressure();
-    lastTempC = bmpTemp;
-    int tempDec = (int)(bmpTemp * 10.0f);
-    int tempInt = tempDec / 10;
-    int tempFrac = abs(tempDec % 10);
-    lastPressureHpa = (int)(pressurePa / 100L);
-
-    if (tempDec < 0 && tempInt == 0) {
-      snprintf(msgTemp, sizeof(msgTemp), "-0.%dC", tempFrac);
-    } else {
-      snprintf(msgTemp, sizeof(msgTemp), "%d.%dC", tempInt, tempFrac);
-    }
-    snprintf(msgPressure, sizeof(msgPressure), "%dhP", lastPressureHpa);
+    updateFromBmp();
   } else {
-    strncpy(msgPressure, "--hP", sizeof(msgPressure));
-    lastPressureHpa = 0;
-    if (isnan(dhtTemp)) {
-      strncpy(msgTemp, "--C", sizeof(msgTemp));
-      lastTempC = 0.0f;
-    } else {
-      lastTempC = dhtTemp;
-      snprintf(msgTemp, sizeof(msgTemp), "%dC", (int)(dhtTemp + 0.5f));
-    }
+    updateFromDhtFallback(dht.readTemperature());
   }
 
   Serial.print(F("T:"));
@@ -210,26 +238,19 @@ void readSensors() {
   Serial.println(msgPressure);
 }
 
-void sendHttpPost() {
+static void sendHttpPost() {
   if (!connected) {
     return;
   }
 
-  int tempDec = (int)(lastTempC * 10.0f);
-  int tempInt = tempDec / 10;
-  int tempFrac = abs(tempDec % 10);
+  char tempStr[12];
+  formatTempValue(tempStr, sizeof(tempStr), lastTempC, "");
 
   // Keep JSON field names ("temp", "umid", "press", "ip") aligned with the Go API
   char body[80];
-  if (tempDec < 0 && tempInt == 0) {
-    snprintf(body, sizeof(body),
-      "{\"temp\":-0.%d,\"umid\":%d,\"press\":%d,\"ip\":\"%s\"}",
-      tempFrac, lastHumidityPct, lastPressureHpa, msgIP);
-  } else {
-    snprintf(body, sizeof(body),
-      "{\"temp\":%d.%d,\"umid\":%d,\"press\":%d,\"ip\":\"%s\"}",
-      tempInt, tempFrac, lastHumidityPct, lastPressureHpa, msgIP);
-  }
+  snprintf(body, sizeof(body),
+    "{\"temp\":%s,\"umid\":%d,\"press\":%d,\"ip\":\"%s\"}",
+    tempStr, lastHumidityPct, lastPressureHpa, msgIP);
 
   EthernetClient client;
   Serial.print(F("POST -> "));
@@ -267,7 +288,7 @@ void sendHttpPost() {
   client.stop();
 }
 
-bool connectEthernet() {
+static bool connectEthernet() {
   showCenteredText("DHCP");
 
   Ethernet.init(ETHERNET_CS_PIN);
@@ -284,7 +305,7 @@ bool connectEthernet() {
   return true;
 }
 
-void showNextScreen() {
+static void showNextScreen() {
   scrollActive = false;
   switch (screenIndex) {
     case 0:
@@ -305,6 +326,51 @@ void showNextScreen() {
       break;
   }
   screenIndex = (screenIndex + 1) % 4;
+}
+
+static void updateDisplay(unsigned long now) {
+  if (scrollActive) {
+    if (updateIPScroll(now)) {
+      showNextScreen();
+      lastScreenTime = now;
+    }
+    return;
+  }
+
+  if (isDue(now, lastScreenTime, SCREEN_INTERVAL_MS)) {
+    showNextScreen();
+  }
+}
+
+static void maintainEthernet() {
+  if (Ethernet.linkStatus() == LinkOFF) {
+    connected = false;
+    return;
+  }
+
+  byte maintainStatus = Ethernet.maintain();
+  if (maintainStatus == 1 || maintainStatus == 3) {
+    connected = false;
+  } else if (maintainStatus == 2 || maintainStatus == 4) {
+    formatIP(Ethernet.localIP());
+  }
+}
+
+static void updateNetwork(unsigned long now) {
+  if (!connected) {
+    if (isDue(now, lastRetryTime, RETRY_INTERVAL_MS)) {
+      connected = connectEthernet();
+      lastMaintainTime = millis();
+    }
+    return;
+  }
+
+  if (isDue(now, lastPostTime, POST_INTERVAL_MS)) {
+    sendHttpPost();
+  }
+  if (isDue(now, lastMaintainTime, MAINTAIN_INTERVAL_MS)) {
+    maintainEthernet();
+  }
 }
 
 void setup() {
@@ -350,48 +416,9 @@ void setup() {
 
 void loop() {
   unsigned long now = millis();
-
-  if (scrollActive) {
-    if (updateIPScroll()) {
-      showNextScreen();
-      lastScreenTime = now;
-    }
-  } else if (now - lastScreenTime >= SCREEN_INTERVAL_MS) {
-    lastScreenTime = now;
-    showNextScreen();
-  }
-
-  if (now - lastSensorReadTime >= SENSOR_INTERVAL_MS) {
-    lastSensorReadTime = now;
+  updateDisplay(now);
+  if (isDue(now, lastSensorReadTime, SENSOR_INTERVAL_MS)) {
     readSensors();
   }
-
-  if (connected) {
-    if (now - lastPostTime >= POST_INTERVAL_MS) {
-      lastPostTime = now;
-      sendHttpPost();
-    }
-
-    if (now - lastMaintainTime >= MAINTAIN_INTERVAL_MS) {
-      lastMaintainTime = now;
-
-      if (Ethernet.linkStatus() == LinkOFF) {
-        connected = false;
-        return;
-      }
-
-      byte maintainStatus = Ethernet.maintain();
-      if (maintainStatus == 1 || maintainStatus == 3) {
-        connected = false;
-      } else if (maintainStatus == 2 || maintainStatus == 4) {
-        formatIP(Ethernet.localIP());
-      }
-    }
-  } else {
-    if (now - lastRetryTime >= RETRY_INTERVAL_MS) {
-      lastRetryTime = now;
-      connected = connectEthernet();
-      lastMaintainTime = millis();
-    }
-  }
+  updateNetwork(now);
 }
