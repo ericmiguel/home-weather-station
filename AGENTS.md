@@ -24,7 +24,7 @@ Local weather station and observability stack:
 - `frontend/src/lib/MetricCard.svelte` — Summary metric card component.
 - `frontend/src/lib/LineChart.svelte` — Chart.js wrapper component.
 - `frontend/Caddyfile` & `frontend/Dockerfile` — Static SPA serving + `/api/*` reverse proxy.
-- `justfile` — Task runner recipes (`deploy`, `compile`, `flash`, `monitor`, `backup-vm`).
+- `justfile` — Task runner recipes (`deploy`, `compile`, `flash`, `monitor`, `vm-snapshot`, `vm-export`, `vm-import`).
 
 ## Key Constraints & Conventions
 
@@ -55,8 +55,12 @@ VITE_API_URL=/api npm --prefix frontend run build
 # Pull latest changes and rebuild/restart stack
 just deploy
 
-# Run incremental VictoriaMetrics backup
-just backup-vm
+# Run incremental VictoriaMetrics snapshot backup
+just vm-snapshot
+
+# Export / merge sensor_* metrics as JSONL
+just vm-export backups/export.jsonl
+just vm-import backups/export.jsonl
 
 # Arduino compile / upload / monitor (ephemeral config.h; serial port auto-detected)
 just compile default

@@ -178,15 +178,28 @@ Optional backend environment variables (with defaults):
 - `VICTORIA_LOGS_URL` (`http://localhost:9428`)
 - `VICTORIA_TRACES_URL` (`http://localhost:10428/insert/opentelemetry/v1/traces`)
 
-### Backup (VictoriaMetrics)
+### Backup & Merge (VictoriaMetrics)
 
-Backups use a consistent snapshot + `vmbackup` without stopping the server, saved in a timestamped folder at `./backups/<YYYY-MM-DD_HH-MM-SS>`:
+Two complementary mechanisms are available:
+
+| Recipe | Format | When to use |
+| --- | --- | --- |
+| `just vm-snapshot` | Full storage snapshot (`vmbackup`) | Disaster recovery / full backup of the entire VictoriaMetrics volume (replaces target volume on restore via `vmrestore`) |
+| `just vm-export` / `just vm-import` | JSONL (`sensor_*` series) | Migrating or merging historical data into another **running** instance without overwriting existing samples |
+
+**Full snapshot backup** (saved to `./backups/<YYYY-MM-DD_HH-MM-SS>` without stopping the server):
 
 ```bash
-just backup-vm
+just vm-snapshot
 ```
 
-`vmbackup` creates the snapshot via `/snapshot/create`, saves the data owned by your host user, and automatically deletes the snapshot when finished.
+**Export & merge into another instance**:
+
+```bash
+just vm-export backups/export.jsonl          # export local sensor_* series
+scp backups/export.jsonl <host>:~/backups/   # copy to remote host
+ssh <host> 'cd <repo> && just vm-import ~/backups/export.jsonl'
+```
 
 ### API Routes
 
