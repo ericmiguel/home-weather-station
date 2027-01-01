@@ -101,13 +101,14 @@ Runs in mixed mode (`FC16_HW`, `MAX_DEVICES = 4`, brightness `3/15`):
 
 ### Network Settings in Sketch
 
-In [`firmware/weather-station/weather-station.ino`](firmware/weather-station/weather-station.ino), adjust as needed:
+In [`firmware/weather-station/weather-station.ino`](firmware/weather-station/weather-station.ino), all configuration constants are grouped at the top of the sketch:
 
 ```cpp
+const IPAddress SERVER_IP(192, 168, 0, 245); // IP address of the host running the Go API
+const uint16_t SERVER_PORT = 8080;           // TCP port of the Go API
+const unsigned long POST_INTERVAL_MS = 60000; // Interval between HTTP POST /dados submissions
+
 byte mac[] = { 0xDE, 0xAD, 0xBE, 0xEF, 0xFE, 0xED };
-const IPAddress SERVER_IP(192, 168, 0, 245); // IP of the host running the Go API
-const uint16_t SERVER_PORT = 8080;
-const unsigned long POST_INTERVAL_MS = 60000; // Posting interval (1 minute)
 ```
 
 The Arduino Uno with W5100 uses plain HTTP (no HTTPS/TLS).
@@ -122,8 +123,8 @@ arduino-cli monitor -p /dev/ttyUSB0 -c baudrate=9600
 
 ### Current memory usage (Arduino Uno)
 
-- Flash: `30842 / 32256` bytes (95%)
-- RAM: `1089 / 2048` bytes (53%)
+- Flash: `30720 / 32256` bytes (95%)
+- RAM: `1045 / 2048` bytes (51%)
 
 ---
 
@@ -133,12 +134,18 @@ arduino-cli monitor -p /dev/ttyUSB0 -c baudrate=9600
 docker compose up -d --build
 ```
 
+Or pull the latest changes and rebuild/restart in one step:
+
+```bash
+just deploy
+```
+
 Exposed services:
 - Dashboard (Svelte + Caddy): `http://localhost:3000` (proxies `/api/*` to the internal backend)
 - Go API (Arduino `POST /dados`): `http://localhost:8080`
-- VictoriaMetrics (metrics / VMUI): `http://localhost:8428/vmui/` (retention: `1y`)
-- VictoriaLogs (API logs / VMUI): `http://localhost:9428/select/vmui/` (retention: `30d`)
-- VictoriaTraces (OTel traces / VMUI): `http://localhost:10428/select/vmui/` (retention: `14d`)
+- VictoriaMetrics (metrics / VMUI, localhost only): `http://127.0.0.1:8428/vmui/` (retention: `1y`)
+- VictoriaLogs (API logs / VMUI, localhost only): `http://127.0.0.1:9428/select/vmui/` (retention: `30d`)
+- VictoriaTraces (OTel traces / VMUI, localhost only): `http://127.0.0.1:10428/select/vmui/` (retention: `14d`)
 
 Optional backend environment variables (with defaults):
 - `LISTEN_ADDR` (`:8080`)
